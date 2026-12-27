@@ -12,11 +12,14 @@ from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
 from .const import (  # pylint: disable=unused-import
     BASIC_OPTIONS,
     CONF_INTERVAL,
+    CONF_KEYPOINTS,
     CONF_LIGHTS,
     DOMAIN,
     EXTRA_VALIDATION,
     NONE_STR,
     VALIDATION_TUPLES,
+    check_keypoint_modes,
+    normalize_keypoints,
     validate_interval,
 )
 from .switch import validate
@@ -131,6 +134,20 @@ def validate_options(user_input: dict[str, Any], errors: dict[str, str]) -> None
         except vol.Invalid:
             _LOGGER.exception("Configuration option %s=%s is incorrect", key, value)
             errors["base"] = "option_error"
+    if errors:
+        return
+    try:
+        normalized = dict(user_input)
+        normalized[CONF_KEYPOINTS] = normalize_keypoints(
+            user_input.get(CONF_KEYPOINTS, []),
+        )
+        check_keypoint_modes(normalized)
+    except vol.Invalid:
+        _LOGGER.exception("The keypoint configuration is incorrect")
+        errors["base"] = "keypoint_error"
+    else:
+        # Store the canonical form, which the form selector accepts again.
+        user_input[CONF_KEYPOINTS] = normalized[CONF_KEYPOINTS]
 
 
 class OptionsFlowHandler(config_entries.OptionsFlow):
@@ -170,6 +187,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             flat_input = self._flatten_section_input(user_input)
             # Explicitly override legacy values in entry.data when fields are cleared.
             flat_input.setdefault(CONF_LIGHTS, [])
+            flat_input.setdefault(CONF_KEYPOINTS, [])
             for name in optional_times:
                 flat_input[name] = flat_input.get(name) or NONE_STR
             validate_options(flat_input, errors)
@@ -202,7 +220,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         advanced_schema: dict[vol.Marker, Any] = {}
         for name, default, validation in VALIDATION_TUPLES:
             current = form_data.get(name, default)
-            if name == CONF_LIGHTS or name in optional_times:
+            if name in (CONF_LIGHTS, CONF_KEYPOINTS) or name in optional_times:
                 # A schema default would reinsert the old value when the field is cleared.
                 description = (
                     {"suggested_value": current}

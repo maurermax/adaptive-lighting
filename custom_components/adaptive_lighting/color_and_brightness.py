@@ -10,7 +10,7 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, timedelta
 from enum import Enum
-from functools import cached_property, partial
+from functools import cached_property, lru_cache, partial
 from typing import Any, Literal, cast
 
 import astral.sun
@@ -19,6 +19,14 @@ from homeassistant.util.color import (
     color_temperature_to_rgb,
     color_xy_to_hs,
     color_xy_to_RGB,
+)
+
+from .keypoints import (
+    Keypoint,
+    ResolvedKeypoint,
+    build_timeline,
+    interpolate,
+    resolve_keypoint,
 )
 
 
@@ -335,6 +343,40 @@ class SunEvents:
         raise ValueError(msg)
 
 
+@lru_cache(maxsize=64)
+def _keypoint_timeline(
+    points: tuple[Keypoint, ...],
+    date: datetime.date,
+    location: tuple[float, float, Any],
+    timezone: datetime.tzinfo,
+) -> tuple[ResolvedKeypoint, ...]:
+    """Resolve keypoints once per day, location and configuration."""
+    observer = astral.Observer(*location)
+    polar_fallback = partial(_polar_sun_event, observer, timezone)
+    return build_timeline(points, date, observer, timezone, polar_fallback)
+
+
+def _polar_sun_event(
+    observer: astral.Observer,
+    timezone: datetime.tzinfo,
+    event: str,
+    date: datetime.date,
+) -> datetime.datetime:
+    """Sunrise or sunset without any time options, including on polar days."""
+    sun = SunEvents(
+        name="keypoints",
+        astral_observer=observer,
+        sunrise_time=None,
+        min_sunrise_time=None,
+        max_sunrise_time=None,
+        sunset_time=None,
+        min_sunset_time=None,
+        max_sunset_time=None,
+        timezone=timezone,
+    )
+    return sun._astral_sunrise_or_sunset(date, SunEvent(event), timedelta())
+
+
 @dataclass(frozen=True)
 class SunLightSettings:
     """Track the state of the sun and associated light settings."""
@@ -358,8 +400,10 @@ class SunLightSettings:
     max_sunset_time: datetime.time | None
     brightness_mode_time_dark: datetime.timedelta
     brightness_mode_time_light: datetime.timedelta
-    brightness_mode: Literal["default", "linear", "tanh"] = "default"
-    color_temp_mode: Literal["default", "linear", "tanh"] = "default"
+    brightness_mode: Literal["default", "linear", "tanh", "keypoints"] = "default"
+    color_temp_mode: Literal["default", "linear", "tanh", "keypoints"] = "default"
+    # Used by the "keypoints" modes. The sunrise/sunset options do not move these.
+    keypoints: tuple[Keypoint, ...] = ()
     color_temp_mode_time_dark: datetime.timedelta = datetime.timedelta(seconds=900)
     color_temp_mode_time_light: datetime.timedelta = datetime.timedelta(seconds=3600)
     sunrise_offset: datetime.timedelta = datetime.timedelta()
@@ -386,6 +430,71 @@ class SunLightSettings:
             min_sunset_time=self.min_sunset_time,
             max_sunset_time=self.max_sunset_time,
             timezone=self.timezone,
+        )
+
+    def _timeline(self, date: datetime.date) -> tuple[ResolvedKeypoint, ...]:
+        observer = self.astral_observer
+        return _keypoint_timeline(
+            self.keypoints,
+            date,
+            (observer.latitude, observer.longitude, observer.elevation),
+            self.timezone,
+        )
+
+    def _keypoint_value(
+        self,
+        dt: datetime.datetime,
+        attribute: Literal["brightness", "color_temp"],
+    ) -> tuple[float, int, int]:
+        timeline = self._timeline(dt.astimezone(self.timezone).date())
+        return interpolate(timeline, dt, attribute)
+
+    def _keypoint_brightness_pct(self, dt: datetime.datetime) -> float:
+        value, _, _ = self._keypoint_value(dt, "brightness")
+        return clamp(value, self.min_brightness, self.max_brightness)
+
+    def _keypoint_color_temp_kelvin(self, dt: datetime.datetime) -> int:
+        value, start, end = self._keypoint_value(dt, "color_temp")
+        kelvin = _round_kelvin(value, start, end)
+        return int(clamp(kelvin, self.min_color_temp, self.max_color_temp))
+
+    def keypoints_on(self, date: datetime.date) -> list[dict[str, Any]]:
+        """Describe the keypoints of `date` with the values the lights will get."""
+        described = []
+        observer = self.astral_observer
+        polar_fallback = partial(_polar_sun_event, observer, self.timezone)
+        for point in self.keypoints:
+            item = resolve_keypoint(
+                point,
+                date,
+                observer,
+                self.timezone,
+                polar_fallback,
+            )
+            entry: dict[str, Any] = {
+                "anchor": point.anchor,
+                "time": item.when.astimezone(self.timezone).isoformat(
+                    timespec="seconds",
+                ),
+            }
+            if self.brightness_mode == "keypoints" and point.brightness is not None:
+                entry["brightness"] = clamp(
+                    point.brightness,
+                    self.min_brightness,
+                    self.max_brightness,
+                )
+            if self.color_temp_mode == "keypoints" and point.color_temp is not None:
+                entry["color_temp"] = clamp(
+                    point.color_temp,
+                    self.min_color_temp,
+                    self.max_color_temp,
+                )
+            entry["curve"] = point.curve
+            entry["adjusted"] = item.adjusted
+            described.append(entry)
+        return sorted(
+            described,
+            key=lambda entry: datetime.datetime.fromisoformat(entry["time"]),
         )
 
     def _brightness_pct_default(self, dt: datetime.datetime) -> float:
@@ -478,7 +587,9 @@ class SunLightSettings:
         """Calculate the brightness in %."""
         if is_sleep:
             return self.sleep_brightness
-        assert self.brightness_mode in ("default", "linear", "tanh")
+        assert self.brightness_mode in ("default", "linear", "tanh", "keypoints")
+        if self.brightness_mode == "keypoints":
+            return self._keypoint_brightness_pct(dt)
         if self.brightness_mode == "default":
             return self._brightness_pct_default(dt)
         if self.brightness_mode in ("linear", "tanh"):
@@ -580,7 +691,7 @@ class SunLightSettings:
 
         return brightness_pct, color_temp_kelvin, rgb_color
 
-    def brightness_and_color(
+    def brightness_and_color(  # noqa: PLR0912
         self,
         dt: datetime.datetime,
         is_sleep: bool,
@@ -606,9 +717,12 @@ class SunLightSettings:
         else:
             night_rgb = None
             ramp = None
-            if self.color_temp_mode != "default":
+            if self.color_temp_mode in ("linear", "tanh"):
                 ramp = self._color_ramp_and_night_fraction(dt)
-            if ramp is None:
+            if self.color_temp_mode == "keypoints":
+                # The keypoints define the night, so `adapt_until_sleep` is ignored.
+                color_temp_kelvin = self._keypoint_color_temp_kelvin(dt)
+            elif ramp is None:
                 # Use the default curve if no surrounding ramp endpoints were found.
                 color_temp_kelvin = self.color_temp_kelvin(sun_position)
                 if (

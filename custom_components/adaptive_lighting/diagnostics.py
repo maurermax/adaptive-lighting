@@ -120,8 +120,15 @@ async def async_get_config_entry_diagnostics(
             ),
         }
 
+    # Exact event times would reveal the approximate location, so omit them.
+    keypoints = [
+        {key: value for key, value in point.items() if key != "time"}
+        for point in switch.keypoints_today() or []
+    ]
+
     return {
         "loaded": True,
+        "keypoints_today": keypoints,
         "profile_switches": {
             "profile": switch.is_on,
             "adapt_brightness": entry_data[ADAPT_BRIGHTNESS_SWITCH].is_on,

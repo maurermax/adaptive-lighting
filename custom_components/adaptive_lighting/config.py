@@ -15,6 +15,7 @@ from .const import (
     DOMAIN,
     INTERVAL_MIN_ERROR,
     MIN_INTERVAL,
+    check_keypoint_modes,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -49,7 +50,7 @@ def _yaml_schema(saved_intervals: Mapping[str | None, Any]) -> vol.Schema:
         {
             DOMAIN: vol.All(
                 cv.ensure_list,
-                [vol.All(_DOMAIN_SCHEMA, validate_profile)],
+                [vol.All(_DOMAIN_SCHEMA, check_keypoint_modes, validate_profile)],
                 _all_unique_names,
             ),
         },

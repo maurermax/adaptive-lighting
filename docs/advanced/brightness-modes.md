@@ -4,7 +4,7 @@ icon: lucide/trending-up
 
 # Brightness Modes
 
-Choose how brightness and color temperature follow the sun, or set custom ramps around sunrise and sunset.
+Choose how brightness and color temperature follow the sun, or set custom ramps around sunrise and sunset. To set values at points of your own choice, see [Keypoints](keypoints.md).
 
 ## Available Modes
 

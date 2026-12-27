@@ -116,7 +116,10 @@ from .adaptation_utils import (
     prepare_adaptation_data,
     rgb_comparison_target,
 )
-from .color_and_brightness import SunLightSettings, color_temperature_to_planckian_xy
+from .color_and_brightness import (
+    SunLightSettings,
+    color_temperature_to_planckian_xy,
+)
 from .const import (
     ADAPT_BRIGHTNESS_SWITCH,
     ADAPT_COLOR_SWITCH,
@@ -141,6 +144,7 @@ from .const import (
     CONF_INTENSITY_FLOOR,
     CONF_INTERCEPT,
     CONF_INTERVAL,
+    CONF_KEYPOINTS,
     CONF_LIGHTS,
     CONF_MANUAL_CONTROL,
     CONF_MANUAL_CONTROL_ON_EXTERNAL_TURN_ON,
@@ -189,6 +193,7 @@ from .const import (
     VALIDATION_TUPLES,
     TakeOverControlMode,
     change_switch_settings_schema,
+    check_keypoint_modes,
     replace_none_str,
     validate_interval,
 )
@@ -204,6 +209,7 @@ from .helpers import (
     remove_vowels,
     short_hash,
 )
+from .keypoints import parse_keypoints
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping
@@ -664,6 +670,9 @@ def validate(
             data[key] = validate_interval(value, fallback_to_default=True)
         else:
             data[key] = validate_value(value)  # Fix the types of the inputs
+    if config_entry is None:
+        # Config entries are checked by the YAML schema and the options flow.
+        check_keypoint_modes(data)
     return data
 
 
@@ -1011,7 +1020,9 @@ def _attributes_have_changed(
 class AdaptiveSwitch(SwitchEntity, RestoreEntity):
     """Representation of a Adaptive Lighting switch."""
 
-    _unrecorded_attributes = frozenset({"configuration", "sun_position"})
+    _unrecorded_attributes = frozenset(
+        {"configuration", "keypoints_today", "sun_position"},
+    )
 
     _attr_has_entity_name = True
 
@@ -1188,7 +1199,9 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
             timezone=zoneinfo.ZoneInfo(self.hass.config.time_zone),
             intensity=self._intensity,
             intensity_floor=data[CONF_INTENSITY_FLOOR],
+            keypoints=parse_keypoints(data[CONF_KEYPOINTS]),
         )
+        self._warn_about_clamped_keypoints()
         _LOGGER.debug(
             "%s: Set switch settings for lights '%s'. now using data: '%s'",
             self._name,
@@ -1410,10 +1423,54 @@ class AdaptiveSwitch(SwitchEntity, RestoreEntity):
         """Icon to use in the frontend, if any."""
         return self._icon
 
+    def keypoints_today(self) -> list[dict[str, Any]] | None:
+        """Describe today's keypoints, or `None` if no mode uses them."""
+        settings = self._sun_light_settings
+        if "keypoints" not in (settings.brightness_mode, settings.color_temp_mode):
+            return None
+        return settings.keypoints_on(dt_util.now(settings.timezone).date())
+
+    def _warn_about_clamped_keypoints(self) -> None:
+        settings = self._sun_light_settings
+        for mode, attribute, low, high in (
+            (
+                settings.brightness_mode,
+                "brightness",
+                settings.min_brightness,
+                settings.max_brightness,
+            ),
+            (
+                settings.color_temp_mode,
+                "color_temp",
+                settings.min_color_temp,
+                settings.max_color_temp,
+            ),
+        ):
+            if mode != "keypoints":
+                continue
+            outside = [
+                value
+                for point in settings.keypoints
+                if (value := getattr(point, attribute)) is not None
+                and not min(low, high) <= value <= max(low, high)
+            ]
+            if outside:
+                _LOGGER.warning(
+                    "%s: Keypoint %s values %s are limited to the configured"
+                    " min/max range %s-%s",
+                    self._name,
+                    attribute,
+                    outside,
+                    low,
+                    high,
+                )
+
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the attributes of the switch."""
         extra_state_attributes: dict[str, Any] = {"configuration": self._config}
+        if (keypoints := self.keypoints_today()) is not None:
+            extra_state_attributes["keypoints_today"] = keypoints
         extra_state_attributes["intensity"] = self._intensity
         # The floor actually in use, which `transition_until_sleep` can
         # force to "sleep" regardless of the configured `intensity_floor`.
