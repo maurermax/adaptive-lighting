@@ -1,6 +1,6 @@
 {
-  "domain": "adaptive_lighting",
-  "name": "Adaptive Lighting",
+  "domain": "adaptive_lighting_keypoints",
+  "name": "Adaptive Lighting Keypoints",
   "codeowners": ["@basnijholt", "@RubenKelevra", "@th3w1zard1", "@protyposis"],
   "config_flow": true,
   "dependencies": ["light"],

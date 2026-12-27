@@ -259,7 +259,7 @@ SEND_TRANSITION_GRACE = 1
 
 
 # Keep a short domain version for the context instances (which can only be 36 chars)
-_DOMAIN_SHORT = "al"
+_DOMAIN_SHORT = "kp"
 
 
 def create_context(

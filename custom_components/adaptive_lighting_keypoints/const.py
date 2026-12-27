@@ -18,7 +18,7 @@ ICON_COLOR_TEMP = "mdi:sun-thermometer"
 ICON_SLEEP = "mdi:sleep"
 ICON_INTENSITY = "mdi:brightness-percent"
 
-DOMAIN = "adaptive_lighting"
+DOMAIN = "adaptive_lighting_keypoints"
 
 
 class TakeOverControlMode(Enum):
