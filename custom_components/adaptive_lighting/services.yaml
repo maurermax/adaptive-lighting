@@ -97,6 +97,12 @@ change_switch_settings:
       required: false
       selector:
         text: null
+    keypoints:
+      description: Points of the day with a `brightness` and/or `color_temp`, used by the `keypoints` brightness and color temperature modes. 📍
+      required: false
+      example: '[{"anchor": "sunset", "brightness": 60, "color_temp": 2700}]'
+      selector:
+        object: null
     intensity_floor:
       description: What 0% on the intensity dial means. `sleep` blends towards `sleep_brightness` and the configured sleep color; `minimum` towards `min_brightness`/`min_color_temp`. `transition_until_sleep` forces the sleep endpoint. Lower intensity dims only when the endpoint is below the current adaptive value. 🎚️
       required: false
@@ -119,7 +125,7 @@ change_switch_settings:
       selector:
         text: null
     color_temp_mode:
-      description: Color temperature mode to use. `default` follows the sun's position (coldest only at solar noon); `linear` and `tanh` ramp between `min_color_temp` and `max_color_temp` around sunrise/sunset, approaching `max_color_temp` between the ramps (uses `color_temp_mode_time_dark` and `color_temp_mode_time_light`). 🌡️
+      description: Color temperature mode to use. `default` follows the sun's position (coldest only at solar noon); `linear` and `tanh` ramp between `min_color_temp` and `max_color_temp` around sunrise/sunset, approaching `max_color_temp` between the ramps (uses `color_temp_mode_time_dark` and `color_temp_mode_time_light`); `keypoints` follows `keypoints`. 🌡️
       required: false
       example: default
       selector:
@@ -128,8 +134,9 @@ change_switch_settings:
           - default
           - linear
           - tanh
+          - keypoints
     color_temp_mode_time_dark:
-      description: (Ignored if `color_temp_mode='default'`) The duration in seconds to ramp the color temperature before sunrise/after sunset. 🌡️
+      description: (Used by `linear` and `tanh`) The duration in seconds to ramp the color temperature before sunrise/after sunset. 🌡️
       required: false
       example: 900
       selector:
@@ -138,7 +145,7 @@ change_switch_settings:
           mode: box
           unit_of_measurement: s
     color_temp_mode_time_light:
-      description: (Ignored if `color_temp_mode='default'`) The duration in seconds to ramp the color temperature after sunrise/before sunset. 🌡️
+      description: (Used by `linear` and `tanh`) The duration in seconds to ramp the color temperature after sunrise/before sunset. 🌡️
       required: false
       example: 3600
       selector:

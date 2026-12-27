@@ -10,6 +10,8 @@ from homeassistant.components.light import VALID_TRANSITION
 from homeassistant.const import CONF_ENTITY_ID
 from homeassistant.helpers import selector
 
+from .keypoints import ANCHORS, CURVES, TIME_ANCHOR
+
 ICON_MAIN = "mdi:theme-light-dark"
 ICON_BRIGHTNESS = "mdi:brightness-4"
 ICON_COLOR_TEMP = "mdi:sun-thermometer"
@@ -216,15 +218,16 @@ DOCS[CONF_MAX_SUNSET_TIME] = (
 
 CONF_BRIGHTNESS_MODE, DEFAULT_BRIGHTNESS_MODE = "brightness_mode", "default"
 DOCS[CONF_BRIGHTNESS_MODE] = (
-    "Brightness mode to use. Possible values are `default`, `linear`, and `tanh` "
-    "(uses `brightness_mode_time_dark` and `brightness_mode_time_light`). 📈"
+    "Brightness mode to use. Possible values are `default`, `linear`, `tanh` "
+    "(uses `brightness_mode_time_dark` and `brightness_mode_time_light`), and "
+    "`keypoints` (uses `keypoints`). 📈"
 )
 CONF_BRIGHTNESS_MODE_TIME_DARK, DEFAULT_BRIGHTNESS_MODE_TIME_DARK = (
     "brightness_mode_time_dark",
     900,
 )
 DOCS[CONF_BRIGHTNESS_MODE_TIME_DARK] = (
-    "(Ignored if `brightness_mode='default'`) The duration in seconds to ramp up/down "
+    "(Used by `linear` and `tanh`) The duration in seconds to ramp up/down "
     "the brightness before/after sunrise/sunset. 📈📉"
 )
 CONF_BRIGHTNESS_MODE_TIME_LIGHT, DEFAULT_BRIGHTNESS_MODE_TIME_LIGHT = (
@@ -232,7 +235,7 @@ CONF_BRIGHTNESS_MODE_TIME_LIGHT, DEFAULT_BRIGHTNESS_MODE_TIME_LIGHT = (
     3600,
 )
 DOCS[CONF_BRIGHTNESS_MODE_TIME_LIGHT] = (
-    "(Ignored if `brightness_mode='default'`) The duration in seconds to ramp up/down "
+    "(Used by `linear` and `tanh`) The duration in seconds to ramp up/down "
     "the brightness after/before sunrise/sunset. 📈📉."
 )
 
@@ -241,14 +244,15 @@ DOCS[CONF_COLOR_TEMP_MODE] = (
     "Color temperature mode to use. `default` follows the sun's position (coldest only "
     "at solar noon); `linear` and `tanh` ramp between `min_color_temp` and "
     "`max_color_temp` around sunrise/sunset, approaching `max_color_temp` between "
-    "the ramps (uses `color_temp_mode_time_dark` and `color_temp_mode_time_light`). 🌡️"
+    "the ramps (uses `color_temp_mode_time_dark` and `color_temp_mode_time_light`); "
+    "`keypoints` follows `keypoints`. 🌡️"
 )
 CONF_COLOR_TEMP_MODE_TIME_DARK, DEFAULT_COLOR_TEMP_MODE_TIME_DARK = (
     "color_temp_mode_time_dark",
     900,
 )
 DOCS[CONF_COLOR_TEMP_MODE_TIME_DARK] = (
-    "(Ignored if `color_temp_mode='default'`) The duration in seconds to ramp the "
+    "(Used by `linear` and `tanh`) The duration in seconds to ramp the "
     "color temperature before sunrise/after sunset. 🌡️"
 )
 CONF_COLOR_TEMP_MODE_TIME_LIGHT, DEFAULT_COLOR_TEMP_MODE_TIME_LIGHT = (
@@ -256,8 +260,14 @@ CONF_COLOR_TEMP_MODE_TIME_LIGHT, DEFAULT_COLOR_TEMP_MODE_TIME_LIGHT = (
     3600,
 )
 DOCS[CONF_COLOR_TEMP_MODE_TIME_LIGHT] = (
-    "(Ignored if `color_temp_mode='default'`) The duration in seconds to ramp the "
+    "(Used by `linear` and `tanh`) The duration in seconds to ramp the "
     "color temperature after sunrise/before sunset. 🌡️"
+)
+
+CONF_KEYPOINTS, DEFAULT_KEYPOINTS = "keypoints", []
+DOCS[CONF_KEYPOINTS] = (
+    "Points of the day with a `brightness` and/or `color_temp`, used by the "
+    "`keypoints` brightness and color temperature modes. 📍"
 )
 
 CONF_TAKE_OVER_CONTROL, DEFAULT_TAKE_OVER_CONTROL = "take_over_control", True
@@ -432,6 +442,130 @@ def int_between(min_int: int, max_int: int) -> vol.All:
     return vol.All(vol.Coerce(int), vol.Range(min=min_int, max=max_int))
 
 
+def _keypoints_selector() -> selector.ObjectSelector:
+    # The fields must be plain dicts, `ObjectSelector` cannot validate instances.
+    def dropdown(options: tuple[str, ...]) -> dict[str, Any]:
+        return {"select": {"options": list(options), "mode": "dropdown"}}
+
+    def number(minimum: int, maximum: int, unit: str) -> dict[str, Any]:
+        config = {"min": minimum, "max": maximum, "unit_of_measurement": unit}
+        return {"number": {**config, "mode": "box"}}
+
+    text: dict[str, Any] = {"text": {}}
+    time: dict[str, Any] = {"time": {}}
+    fields = {
+        "anchor": ("Anchor", dropdown(ANCHORS)),
+        "offset": ("Offset from the anchor (±HH:MM:SS)", text),
+        "time": ("Clock time (anchor 'time' only)", time),
+        "min_time": ("Not before", time),
+        "max_time": ("Not after", time),
+        "brightness": ("Brightness", number(1, 100, "%")),
+        "color_temp": ("Color temperature", number(1000, 10000, "K")),
+        "curve": ("Curve to the next keypoint", dropdown(CURVES)),
+    }
+    return selector.ObjectSelector(
+        selector.ObjectSelectorConfig(
+            multiple=True,
+            label_field="anchor",
+            fields={
+                name: {
+                    "label": label,
+                    "required": name == "anchor",
+                    "selector": field_selector,
+                }
+                for name, (label, field_selector) in fields.items()
+            },
+        ),
+    )
+
+
+MAX_KEYPOINT_OFFSET = timedelta(hours=12)
+
+
+def _offset_string(value: Any) -> str:
+    """Normalize seconds or "±HH:MM[:SS]" to "±HH:MM:SS"."""
+    offset = cv.time_period(value)
+    if abs(offset) > MAX_KEYPOINT_OFFSET:
+        msg = "offset must be at most 12 hours"
+        raise vol.Invalid(msg)
+    sign = "-" if offset < timedelta(0) else ""
+    minutes, seconds = divmod(int(abs(offset).total_seconds()), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{sign}{hours:02}:{minutes:02}:{seconds:02}"
+
+
+def _time_string(value: Any) -> str:
+    return cv.time(value).replace(microsecond=0).isoformat()
+
+
+def _check_keypoint(point: dict[str, Any]) -> dict[str, Any]:
+    if "brightness" not in point and "color_temp" not in point:
+        msg = "a keypoint needs `brightness`, `color_temp`, or both"
+        raise vol.Invalid(msg)
+    if point["anchor"] == TIME_ANCHOR:
+        if "time" not in point:
+            msg = "a keypoint with anchor `time` needs `time`"
+            raise vol.Invalid(msg)
+        if "min_time" in point or "max_time" in point:
+            msg = "`min_time` and `max_time` do not apply to anchor `time`"
+            raise vol.Invalid(msg)
+    elif "time" in point:
+        msg = "`time` requires anchor `time`"
+        raise vol.Invalid(msg)
+    return point
+
+
+def _drop_blank_fields(value: Any) -> Any:
+    """Treat cleared form fields as absent."""
+    if not isinstance(value, dict):
+        return value
+    return {key: item for key, item in value.items() if item not in (None, "")}
+
+
+_KEYPOINT_SCHEMA = vol.All(
+    _drop_blank_fields,
+    vol.Schema(
+        {
+            vol.Required("anchor"): vol.In(ANCHORS),
+            vol.Optional("offset"): _offset_string,
+            vol.Optional("time"): _time_string,
+            vol.Optional("min_time"): _time_string,
+            vol.Optional("max_time"): _time_string,
+            vol.Optional("brightness"): vol.All(
+                vol.Coerce(int),
+                vol.Range(min=1, max=100),
+            ),
+            vol.Optional("color_temp"): vol.All(
+                vol.Coerce(int),
+                vol.Range(min=1000, max=10000),
+            ),
+            vol.Optional("curve"): vol.In(CURVES),
+        },
+    ),
+    _check_keypoint,
+)
+
+
+def normalize_keypoints(value: Any) -> list[dict[str, Any]]:
+    """Validate keypoints and return them in JSON-safe form (idempotent)."""
+    return vol.Schema([_KEYPOINT_SCHEMA])(value)
+
+
+def check_keypoint_modes(data: dict[str, Any]) -> dict[str, Any]:
+    """Require a keypoint value for every property that uses keypoints."""
+    for mode, attribute in (
+        (CONF_BRIGHTNESS_MODE, "brightness"),
+        (CONF_COLOR_TEMP_MODE, "color_temp"),
+    ):
+        if data.get(mode) != "keypoints":
+            continue
+        points = data.get(CONF_KEYPOINTS) or []
+        if not any(attribute in point for point in points):
+            msg = f"`{mode}: keypoints` needs at least one keypoint with `{attribute}`"
+            raise vol.Invalid(msg)
+    return data
+
+
 VALIDATION_TUPLES: list[tuple[str, Any, Any]] = [
     (CONF_LIGHTS, DEFAULT_LIGHTS, cv.entity_ids),  # type: ignore[arg-type]
     (
@@ -491,7 +625,7 @@ VALIDATION_TUPLES: list[tuple[str, Any, Any]] = [
         DEFAULT_BRIGHTNESS_MODE,
         selector.SelectSelector(  # type: ignore[arg-type]
             selector.SelectSelectorConfig(
-                options=["default", "linear", "tanh"],
+                options=["default", "linear", "tanh", "keypoints"],
                 multiple=False,
                 mode=selector.SelectSelectorMode.DROPDOWN,
             ),
@@ -504,7 +638,7 @@ VALIDATION_TUPLES: list[tuple[str, Any, Any]] = [
         DEFAULT_COLOR_TEMP_MODE,
         selector.SelectSelector(  # type: ignore[arg-type]
             selector.SelectSelectorConfig(
-                options=["default", "linear", "tanh"],
+                options=["default", "linear", "tanh", "keypoints"],
                 multiple=False,
                 mode=selector.SelectSelectorMode.DROPDOWN,
             ),
@@ -512,6 +646,7 @@ VALIDATION_TUPLES: list[tuple[str, Any, Any]] = [
     ),
     (CONF_COLOR_TEMP_MODE_TIME_DARK, DEFAULT_COLOR_TEMP_MODE_TIME_DARK, int),
     (CONF_COLOR_TEMP_MODE_TIME_LIGHT, DEFAULT_COLOR_TEMP_MODE_TIME_LIGHT, int),
+    (CONF_KEYPOINTS, DEFAULT_KEYPOINTS, _keypoints_selector()),
     (CONF_TAKE_OVER_CONTROL, DEFAULT_TAKE_OVER_CONTROL, bool),
     (
         CONF_TAKE_OVER_CONTROL_MODE,
@@ -583,6 +718,7 @@ def validate_interval(value: Any, *, fallback_to_default: bool = False) -> timed
 # these validators cannot be serialized but can be serialized when coerced by coerce.
 EXTRA_VALIDATION: dict[str, tuple[Any, Any]] = {
     CONF_INTERVAL: (validate_interval, timedelta_as_int),
+    CONF_KEYPOINTS: (normalize_keypoints, list),
     CONF_SUNRISE_OFFSET: (cv.time_period, timedelta_as_int),
     CONF_SUNRISE_TIME: (cv.time, str),
     CONF_MIN_SUNRISE_TIME: (cv.time, str),
@@ -653,7 +789,10 @@ def change_switch_settings_schema() -> dict[vol.Marker, Any]:
     skip = (CONF_INTERVAL, CONF_NAME, CONF_LIGHTS)
     for k, _, valid in VALIDATION_TUPLES:
         if k not in skip:
-            args[vol.Optional(k)] = valid
+            # The form selector would reject numbers that YAML users may pass.
+            args[vol.Optional(k)] = (
+                normalize_keypoints if k == CONF_KEYPOINTS else valid
+            )
     return args
 
 
