@@ -442,10 +442,32 @@ def int_between(min_int: int, max_int: int) -> vol.All:
     return vol.All(vol.Coerce(int), vol.Range(min=min_int, max=max_int))
 
 
+# Dropdown labels, listed in the order of `ANCHORS`: as they happen during a day.
+ANCHOR_LABELS = {
+    "solar_midnight": "Night: solar midnight",
+    "night_end": "Morning: night ends (-18°)",
+    "nautical_dawn": "Morning: nautical dawn (-12°)",
+    "dawn": "Morning: dawn (-6°)",
+    "sunrise": "Morning: sunrise",
+    "sunrise_end": "Morning: sunrise ends",
+    "golden_hour_end": "Morning: golden hour ends (+6°)",
+    "solar_noon": "Midday: solar noon",
+    "golden_hour": "Evening: golden hour starts (+6°)",
+    "sunset_start": "Evening: sunset starts",
+    "sunset": "Evening: sunset",
+    "dusk": "Evening: dusk (-6°)",
+    "nautical_dusk": "Evening: nautical dusk (-12°)",
+    "night": "Evening: night starts (-18°)",
+    TIME_ANCHOR: "Fixed clock time",
+}
+
+
 def _keypoints_selector() -> selector.ObjectSelector:
     # The fields must be plain dicts, `ObjectSelector` cannot validate instances.
-    def dropdown(options: tuple[str, ...]) -> dict[str, Any]:
+    def dropdown(options: tuple[str, ...] | list[dict[str, str]]) -> dict[str, Any]:
         return {"select": {"options": list(options), "mode": "dropdown"}}
+
+    anchors = [{"value": name, "label": ANCHOR_LABELS[name]} for name in ANCHORS]
 
     def number(minimum: int, maximum: int, unit: str) -> dict[str, Any]:
         config = {"min": minimum, "max": maximum, "unit_of_measurement": unit}
@@ -454,7 +476,7 @@ def _keypoints_selector() -> selector.ObjectSelector:
     text: dict[str, Any] = {"text": {}}
     time: dict[str, Any] = {"time": {}}
     fields = {
-        "anchor": ("Anchor", dropdown(ANCHORS)),
+        "anchor": ("Anchor", dropdown(anchors)),
         "offset": ("Offset from the anchor (±HH:MM:SS)", text),
         "time": ("Clock time (anchor 'time' only)", time),
         "min_time": ("Not before", time),

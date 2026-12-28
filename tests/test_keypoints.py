@@ -10,6 +10,8 @@ from homeassistant.components.adaptive_lighting.color_and_brightness import (
     SunLightSettings,
 )
 from homeassistant.components.adaptive_lighting.const import (
+    ANCHOR_LABELS,
+    _keypoints_selector,
     check_keypoint_modes,
     normalize_keypoints,
 )
@@ -373,6 +375,15 @@ def test_each_mode_is_independent():
     result = settings.brightness_and_color(at(0), is_sleep=False)
     assert result["brightness_pct"] == 42
     assert result["color_temp_kelvin"] == 1000
+
+
+def test_anchor_dropdown_is_labelled_in_day_order():
+    selector = _keypoints_selector()
+    options = selector.config["fields"]["anchor"]["selector"]["select"]["options"]
+    assert [option["value"] for option in options] == list(ANCHORS)
+    assert tuple(ANCHOR_LABELS) == ANCHORS
+    for anchor in ANCHORS:
+        assert selector([{"anchor": anchor, "brightness": 1}])
 
 
 def test_normalize_is_idempotent_and_json_safe():
